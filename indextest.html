@@ -1250,7 +1250,7 @@ function changeMonth(delta) {
 }
 
 function checkFullyBooked(dateStr, dateObj) {
-  let horariosDoDia = dateObj.getDay() === 6 ? ["10:00", "12:00"] : ["10:00", "12:00", "14:00", "16:30"];
+  let horariosDoDia = dateObj.getDay() === 6 ? ["07:30", "10:00", "12:00"] : ["07:30", "10:00", "12:00", "14:00", "16:30"];
   const hoje = new Date();
   const hojeStr = toLocalISOString(hoje);
   
@@ -1401,9 +1401,9 @@ function renderTimes() {
 
   let horariosDoDia = [];
   if (dayOfWeek === 6) { 
-    horariosDoDia = ["10:00", "12:00"]; 
+    horariosDoDia = ["07:30", "10:00", "12:00"]; 
   } else { 
-    horariosDoDia = ["10:00", "12:00", "14:00", "16:30"]; 
+    horariosDoDia = ["07:30", "10:00", "12:00", "14:00", "16:30"]; 
   }
 
   const hoje = new Date();
