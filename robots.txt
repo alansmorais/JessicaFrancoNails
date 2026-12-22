@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /adminofficial.html
+Disallow: /admintest.html
+Disallow: /indextest.html
+Disallow: /feedback.html
+
+Sitemap: https://jessicafranco.alansmsolutions.com/sitemap.xml
