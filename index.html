@@ -247,12 +247,139 @@ h1 {
   background: radial-gradient(circle at top right, #F3E8CF 0%, var(--soft) 100%); 
   border: 1px solid var(--line); 
   border-radius: var(--radius); 
-  padding: 46px 24px; 
+  padding: 52px 36px; 
   text-align: center; 
   margin-bottom: 70px; 
+  scroll-margin-top: 96px;
 }
-.course-banner h2 { font-family: 'Cormorant Garamond', serif; font-size: 34px; margin: 0 0 12px; color: var(--ink); }
-.course-banner p { color: var(--muted); margin: 0 auto 24px; max-width: 620px; font-size: 15px; line-height: 1.6; }
+.course-banner h2 { font-family: 'Cormorant Garamond', serif; font-size: clamp(28px, 4vw, 40px); margin: 0 0 12px; color: var(--ink); line-height: 1.15; }
+.course-banner .course-tagline { color: var(--ink); font-weight: 700; font-size: 16px; margin: 0 auto 10px; max-width: 700px; }
+.course-banner .course-intro { color: var(--muted); margin: 0 auto 32px; max-width: 720px; font-size: 15px; line-height: 1.7; }
+.course-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  text-align: left;
+  margin-bottom: 20px;
+}
+.course-card {
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 26px 24px;
+  box-shadow: 0 10px 26px rgba(196, 154, 61, 0.05);
+}
+.course-card h3 {
+  font-family: 'Cormorant Garamond', serif;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--ink);
+  margin: 0 0 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  letter-spacing: 0.02em;
+}
+.course-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.course-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+.course-list li::before {
+  content: "✦";
+  color: var(--gold);
+  font-size: 12px;
+  line-height: 1.8;
+  flex-shrink: 0;
+}
+.course-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  text-align: left;
+  margin-bottom: 28px;
+}
+.course-modality-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.course-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--gold-soft);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+.course-price-card {
+  background: linear-gradient(135deg, #383027 0%, #4b4034 100%);
+  border: 1px solid var(--gold);
+  color: #fff;
+}
+.course-price-card h3 {
+  color: #F3E8CF;
+  border-bottom-color: rgba(233, 221, 190, 0.25);
+}
+.course-price-value {
+  font-family: 'Cormorant Garamond', serif;
+  font-size: clamp(36px, 4.5vw, 46px);
+  font-weight: 700;
+  color: #F3E8CF;
+  line-height: 1.05;
+  margin: 4px 0 10px;
+}
+.course-price-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: rgba(254, 253, 251, 0.86);
+}
+.course-quote {
+  max-width: 780px;
+  margin: 0 auto 28px;
+  padding: 22px 26px;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--gold);
+  border-radius: 16px;
+  text-align: left;
+}
+.course-quote p {
+  margin: 0 0 10px;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.7;
+  max-width: none;
+}
+.course-instructor {
+  display: inline-block;
+  font-family: 'Cormorant Garamond', serif;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--gold-hover);
+}
+.course-actions {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
 
 .cal-wrapper { border: 1px solid var(--line); border-radius: 16px; overflow: hidden; background: #fff; margin-bottom: 10px;}
 .cal-header-inline { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; background: var(--soft); font-weight: 800; color: var(--ink); border-bottom: 1px solid var(--line); font-family: 'Cormorant Garamond', serif; font-size: 20px;}
@@ -418,9 +545,10 @@ input:focus, select:focus, textarea:focus { border-color: var(--gold); box-shado
 @keyframes slideUp { from { transform: translate(-50%, 20px); opacity: 0; } to { transform: translate(-50%, 0); opacity: 1; } }
 
 @media(max-width: 900px){ 
-  .booking-layout, .two-panels, .bio-grid, .map-grid { grid-template-columns: 1fr; } 
+  .booking-layout, .two-panels, .bio-grid, .map-grid, .course-grid, .course-meta-grid { grid-template-columns: 1fr; } 
   .summary { position: static; } 
   .hero { padding: 40px 15px; } 
+  .course-banner { padding: 34px 18px; }
   .public-nav { justify-content: center; gap: 12px; width: 100%; }
   .social-icons { border-left: none; padding-left: 0; }
   .fab-button { left: 50%; right: auto; transform: translateX(-50%); width: 90%; justify-content: center; }
@@ -442,7 +570,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--gold); box-shado
       <a href="#servicos">Serviços</a>
       <a href="#portfolio">Inspirações</a>
       <a href="#avaliacoes">Avaliações</a>
-      <button type="button" onclick="document.getElementById('modalCursos').classList.add('active')">Cursos</button>
+      <a href="#cursos">Cursos</a>
       
       <div class="social-icons">
         <a href="https://www.instagram.com/jefranco_nails/" target="_blank" title="Instagram">
@@ -660,9 +788,65 @@ input:focus, select:focus, textarea:focus { border-color: var(--gold); box-shado
   </section>
 
   <section id="cursos" class="course-banner">
-    <h2>Deseja aprender a minha técnica?</h2>
-    <p>As vagas para as minhas formações presenciais de Molde Russo e F1 são limitadas e esgotam rapidamente. Inscreva-se na lista de espera VIP e receba a notificação antecipada da próxima turma.</p>
-    <button type="button" onclick="document.getElementById('modalCursos').classList.add('active')" class="primary" style="width: auto; background: var(--ink);">Entrar na Lista de Espera VIP</button>
+    <span class="eyebrow">💅 Formação Presencial · Instrutora: Jéssica Franco</span>
+    <h2>💅 CURSO DE ALONGAMENTO – MOLDE F1 + MOLDE RUSSO</h2>
+    <p class="course-tagline">✨ Dê o primeiro passo para construir sua carreira no mundo das unhas!</p>
+    <p class="course-intro">Um curso desenvolvido para quem deseja começar do zero e aprender técnicas que proporcionam unhas lindas, resistentes e com acabamento profissional.</p>
+
+    <div class="course-grid">
+      <div class="course-card">
+        <h3>O QUE VOCÊ VAI APRENDER:</h3>
+        <ul class="course-list">
+          <li>Alongamento com molde F1;</li>
+          <li>Alongamento com molde russo;</li>
+          <li>Formatos: bailarina, almond, estileto e quadrada;</li>
+          <li>Encapsulamento;</li>
+          <li>Francesinha perfeita;</li>
+          <li>Decoração 3D;</li>
+          <li>Aplicação correta do pó cromado;</li>
+          <li>Blindagem com esmaltação em gel magnética.</li>
+        </ul>
+      </div>
+
+      <div class="course-card">
+        <h3>🎁 O QUE ESTÁ INCLUSO:</h3>
+        <ul class="course-list">
+          <li>Kit da aluna com materiais para auxiliar no início da sua trajetória profissional;</li>
+          <li>Apostila;</li>
+          <li>Certificado de conclusão;</li>
+          <li>Coffee break;</li>
+          <li>Mimos especiais;</li>
+          <li>Suporte vitalício para dúvidas após o curso.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="course-meta-grid">
+      <div class="course-card">
+        <h3>📚 MODALIDADE</h3>
+        <p style="margin: 0; font-size: 14px; color: var(--muted); line-height: 1.7;">O curso pode ser realizado na modalidade <strong style="color: var(--ink);">VIP (individual)</strong> ou <strong style="color: var(--ink);">em grupo</strong>. Você escolhe o formato que melhor combina com você!</p>
+        <div class="course-modality-pills">
+          <span class="course-pill">✨ VIP (Individual)</span>
+          <span class="course-pill">👭 Em Grupo</span>
+        </div>
+      </div>
+
+      <div class="course-card course-price-card">
+        <h3>💰 INVESTIMENTO</h3>
+        <div class="course-price-value">R$ 1.000,00</div>
+        <p class="course-price-note">Parcelamento em até 12 vezes no cartão, com acréscimo da taxa da maquininha.</p>
+      </div>
+    </div>
+
+    <div class="course-quote">
+      <p>❤️ Meu objetivo é que você saia do curso preparada para dar seus primeiros passos na profissão, com conhecimento, segurança e confiança para começar a atender suas próprias clientes!</p>
+      <span class="course-instructor">Instrutora: Jéssica Franco</span>
+    </div>
+
+    <div class="course-actions">
+      <button type="button" onclick="document.getElementById('modalCursos').classList.add('active')" class="primary" style="width: auto; background: var(--ink); padding: 16px 32px;">Quero Garantir Minha Vaga</button>
+      <a href="https://api.whatsapp.com/send?phone=5512992414347&text=Ol%C3%A1%20J%C3%A9ssica!%20Tenho%20interesse%20no%20Curso%20de%20Alongamento%20%E2%80%93%20Molde%20F1%20%2B%20Molde%20Russo%20e%20gostaria%20de%20mais%20informa%C3%A7%C3%B5es." target="_blank" rel="noopener noreferrer" class="secondary-btn">Tirar Dúvidas no WhatsApp</a>
+    </div>
   </section>
 
   <div id="agenda" style="scroll-margin-top: 90px;">
@@ -895,13 +1079,21 @@ input:focus, select:focus, textarea:focus { border-color: var(--gold); box-shado
 <div id="modalCursos" class="modal-overlay">
   <div class="card modal-content">
     <div style="display:flex; justify-content:space-between; align-items:center;">
-      <h2 style="margin:0; font-size:24px; font-family:'Cormorant Garamond', serif;">Lista de Espera VIP</h2>
+      <h2 style="margin:0; font-size:24px; font-family:'Cormorant Garamond', serif;">Curso Molde F1 + Molde Russo</h2>
       <button type="button" onclick="document.getElementById('modalCursos').classList.remove('active')" style="border:none; background:transparent; font-size:24px; color:var(--muted);">&times;</button>
     </div>
-    <p style="color:var(--muted); font-size:13px; margin-top:6px;">Garanta a sua vaga prioritária para a próxima turma. Entraremos em contacto.</p>
+    <p style="color:var(--muted); font-size:13px; margin-top:6px;">Garanta a sua vaga ou entre na lista de espera VIP (R$ 1.000,00 · até 12x no cartão). Entraremos em contato pelo WhatsApp.</p>
     <form id="courseForm" style="margin-top:20px;">
       <div class="field"><label>Nome Completo *</label><input id="cName" required placeholder="Seu nome"></div>
       <div class="field"><label>WhatsApp *</label><input type="tel" id="cPhone" required placeholder="(11) 99999-9999"></div>
+      <div class="field">
+        <label>Modalidade Desejada *</label>
+        <select id="cModality" required>
+          <option value="VIP (Individual)">VIP (Individual)</option>
+          <option value="Em Grupo">Em Grupo</option>
+          <option value="A definir">Ainda não decidi (quero orientações)</option>
+        </select>
+      </div>
       <div class="field">
         <label>Seu Nível Atual *</label>
         <select id="cLevel" required>
@@ -909,7 +1101,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--gold); box-shado
           <option value="Já trabalho (Aperfeiçoamento)">Já trabalho na área (Aperfeiçoamento)</option>
         </select>
       </div>
-      <button type="submit" class="primary" id="btnCourse">Quero Ser Notificada</button>
+      <button type="submit" class="primary" id="btnCourse">Quero Garantir Minha Vaga</button>
     </form>
   </div>
 </div>
@@ -1552,23 +1744,25 @@ document.getElementById("courseForm").onsubmit = async e => {
   document.getElementById("btnCourse").textContent = "Cadastrando...";
   document.getElementById("btnCourse").disabled = true;
 
+  const modality = document.getElementById("cModality")?.value || "";
+  const rawLevel = document.getElementById("cLevel").value;
   const payload = {
     type: 'course',
     client: document.getElementById("cName").value,
     phone: document.getElementById("cPhone").value,
-    level: document.getElementById("cLevel").value
+    level: modality ? `${rawLevel} · Modalidade: ${modality}` : rawLevel
   };
 
   try {
     await fetch(WEB_APP_URL, { method: 'POST', body: JSON.stringify(payload) });
-    showToast("Inscrição na Lista VIP confirmada! Entraremos em contacto.");
+    showToast("Inscrição confirmada! Entraremos em contato pelo WhatsApp.");
   } catch(err) {
     showToast("Erro ao confirmar inscrição.", true);
   }
 
   e.target.reset();
   document.getElementById('modalCursos').classList.remove('active');
-  document.getElementById("btnCourse").textContent = "Quero Ser Notificada";
+  document.getElementById("btnCourse").textContent = "Quero Garantir Minha Vaga";
   document.getElementById("btnCourse").disabled = false;
 };
 
