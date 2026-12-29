@@ -85,7 +85,7 @@
             </div>
             
             <div class="flex items-center gap-4">
-                <button onclick="openAdminBookingModal()" class="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-bold px-4 py-2 rounded-xl text-xs sm:text-sm transition shadow-lg shadow-amber-500/20 flex items-center gap-1.5">
+                <button id="btn-new-booking-header" onclick="openAdminBookingModal()" class="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-bold px-4 py-2 rounded-xl text-xs sm:text-sm transition shadow-lg shadow-amber-500/20 flex items-center gap-1.5">
                     <i data-lucide="calendar-plus" class="w-4 h-4"></i>
                     <span>Novo Agendamento</span>
                 </button>
@@ -97,6 +97,10 @@
         </header>
 
         <main class="flex-1 overflow-y-auto p-4 lg:p-8 bg-brand-bg">
+            <!-- AVISO MENSAL PIX ASAAS (DIA 28 + 2 DIAS DE PRAZO EXTRA) -->
+            <div id="saas-billing-notice-root" class="hidden"></div>
+
+            <div id="admin-panel-tabs-container">
             <!-- TAB: DASHBOARD / AGENDAMENTOS -->
             <div id="tab-dashboard" class="tab-content active">
                 <div class="grid grid-cols-1 xl:grid-cols-12 gap-6">
@@ -312,6 +316,7 @@
                         </div>
                     </form>
                 </div>
+            </div>
             </div>
         </main>
     </div>
@@ -1502,11 +1507,365 @@
             } catch (error) { syncUI.innerText = "Erro de Ligação"; }
         }
         document.getElementById('finDate').value = new Date().toISOString().slice(0,10);
-        
+
+        // ==========================================
+        // COBRANÇA MENSAL PIX ASAAS (DIA 28 + 2 DIAS DE AVISO)
+        // ==========================================
+        const SAAS_BILLING_API_BASE = "https://alansm-booking-api-production.alanpkmorais.workers.dev";
+        const jessicaBillingState = {
+            status: null,
+            expanded: true,
+            isChecking: false,
+            isGenerating: false,
+            errorMessage: "",
+            infoMessage: "",
+            copiedPix: false,
+            payerName: "Jéssica Franco Nails",
+            cpfCnpj: "",
+            mobilePhone: "",
+            pollTimer: null
+        };
+
+        function escapeBillingHtml(value) {
+            return String(value ?? "")
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#39;");
+        }
+
+        function setAdminLockState(locked) {
+            const tabsWrap = document.getElementById("admin-panel-tabs-container");
+            const newBookingBtn = document.getElementById("btn-new-booking-header");
+            const sidebarNav = document.querySelector("#sidebar nav");
+            if (tabsWrap) tabsWrap.classList.toggle("hidden", Boolean(locked));
+            if (newBookingBtn) newBookingBtn.classList.toggle("hidden", Boolean(locked));
+            if (sidebarNav) {
+                sidebarNav.classList.toggle("pointer-events-none", Boolean(locked));
+                sidebarNav.classList.toggle("opacity-40", Boolean(locked));
+            }
+        }
+
+        function stopBillingPoll() {
+            if (jessicaBillingState.pollTimer) {
+                clearInterval(jessicaBillingState.pollTimer);
+                jessicaBillingState.pollTimer = null;
+            }
+        }
+
+        function syncBillingPoll() {
+            const st = jessicaBillingState.status;
+            const shouldPoll = Boolean(st?.cycle?.showNotice && st?.asaas?.pendingPayment?.pixPayload);
+            if (shouldPoll && !jessicaBillingState.pollTimer) {
+                jessicaBillingState.pollTimer = setInterval(() => {
+                    fetchJessicaBillingStatus({ silent: true });
+                }, 15000);
+            } else if (!shouldPoll) {
+                stopBillingPoll();
+            }
+        }
+
+        function renderJessicaBillingNotice() {
+            const root = document.getElementById("saas-billing-notice-root");
+            if (!root) return;
+
+            const st = jessicaBillingState.status;
+            if (!st || !st.cycle || !st.cycle.showNotice) {
+                root.classList.add("hidden");
+                root.innerHTML = "";
+                setAdminLockState(false);
+                stopBillingPoll();
+                return;
+            }
+
+            const cycle = st.cycle;
+            const asaas = st.asaas || {};
+            const isLocked = Boolean(cycle.locked);
+            const isGrace = cycle.phase === "grace_period";
+            const amountLabel = st.amountFormatted || asaas.pendingPayment?.amountFormatted || "R$ 50,00";
+            const pendingPayment = asaas.pendingPayment || null;
+
+            setAdminLockState(isLocked);
+            root.classList.remove("hidden");
+
+            const containerClasses = isLocked
+                ? "rounded-2xl border-2 border-red-300 bg-white shadow-lg overflow-hidden max-w-4xl mx-auto"
+                : isGrace
+                    ? "mb-6 rounded-2xl border-2 border-red-300 bg-red-50/70 shadow-sm overflow-hidden"
+                    : "mb-6 rounded-2xl border-2 border-amber-400 bg-amber-50/40 shadow-sm overflow-hidden";
+
+            const iconBoxClasses = isLocked || isGrace
+                ? "bg-red-100 text-red-700 border border-red-200"
+                : "bg-amber-100 text-amber-800 border border-amber-200";
+
+            const badgeClasses = isLocked || isGrace
+                ? "bg-red-100 text-red-800 border border-red-200"
+                : "bg-amber-100 text-amber-900 border border-amber-200";
+
+            const badgeText = isLocked
+                ? "Acesso bloqueado · Pix pendente"
+                : isGrace
+                    ? (cycle.graceDaysRemaining === 1
+                        ? "Último dia antes do bloqueio"
+                        : `Prazo extra: restam ${cycle.graceDaysRemaining} dias`)
+                    : (cycle.phase === "due_today"
+                        ? "Vence hoje · Dia 28"
+                        : "Fechamento do mês · Vence dia 28");
+
+            const iconName = isLocked ? "lock" : isGrace ? "alert-triangle" : "qr-code";
+            const safeInvoiceUrl = pendingPayment?.invoiceUrl && /^https?:\/\//i.test(pendingPayment.invoiceUrl)
+                ? pendingPayment.invoiceUrl
+                : "";
+
+            const headerToggleHtml = !isLocked
+                ? `<button type="button" onclick="toggleJessicaBillingExpanded()" class="self-start sm:self-center px-3.5 py-1.5 rounded-full bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer">
+                        <span>${jessicaBillingState.expanded ? "Ocultar Pix" : "Ver dados Pix"}</span>
+                        <i data-lucide="${jessicaBillingState.expanded ? "chevron-up" : "chevron-down"}" class="w-4 h-4"></i>
+                   </button>`
+                : "";
+
+            const errorHtml = jessicaBillingState.errorMessage
+                ? `<div class="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs">${escapeBillingHtml(jessicaBillingState.errorMessage)}</div>`
+                : "";
+
+            const infoHtml = jessicaBillingState.infoMessage
+                ? `<div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">${escapeBillingHtml(jessicaBillingState.infoMessage)}</div>`
+                : "";
+
+            let bodyContentHtml = "";
+            if (pendingPayment && pendingPayment.pixPayload) {
+                const qrHtml = pendingPayment.encodedImage
+                    ? `<img src="data:image/png;base64,${escapeBillingHtml(pendingPayment.encodedImage)}" alt="QR Code Pix Asaas" class="w-48 h-48 object-contain rounded-lg bg-white p-1 border border-gray-200" />`
+                    : `<div class="w-48 h-48 flex flex-col items-center justify-center rounded-lg bg-white border border-dashed border-amber-400 text-center p-4">
+                            <i data-lucide="qr-code" class="w-9 h-9 text-amber-500 mb-2"></i>
+                            <span class="text-xs text-gray-500">Use o código Pix Copia e Cola ao lado ou abra a fatura Asaas.</span>
+                       </div>`;
+
+                bodyContentHtml = `
+                    <div class="grid grid-cols-1 md:grid-cols-[220px_1fr] gap-5 items-start">
+                        <div class="flex flex-col items-center justify-center p-4 rounded-2xl border border-gray-200 bg-gray-50/70">
+                            ${qrHtml}
+                            <span class="mt-2 text-[11px] text-gray-500 text-center">Escaneie com o app do seu banco</span>
+                        </div>
+                        <div class="space-y-3 min-w-0">
+                            <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                                <i data-lucide="badge-check" class="w-3.5 h-3.5"></i>
+                                <span>Assinatura Mensal Recorrente · Asaas Pix (Liberação automática)</span>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-600">
+                                <span><strong class="text-gray-800">Cobrança:</strong> <code class="px-1.5 py-0.5 rounded bg-gray-100 text-gray-800 text-[11px]">${escapeBillingHtml(pendingPayment.paymentId || "—")}</code></span>
+                                <span><strong class="text-gray-800">Valor:</strong> ${escapeBillingHtml(pendingPayment.amountFormatted || amountLabel)}</span>
+                                ${pendingPayment.dueDateBr ? `<span><strong class="text-gray-800">Vencimento fatura:</strong> ${escapeBillingHtml(pendingPayment.dueDateBr)}</span>` : ""}
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-gray-800 mb-1">Pix Copia e Cola (Asaas)</label>
+                                <textarea id="jf-pix-payload" readonly rows="3" class="w-full rounded-xl border border-gray-200 bg-gray-50 p-2.5 font-mono text-[11px] text-gray-800 focus:outline-none">${escapeBillingHtml(pendingPayment.pixPayload)}</textarea>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2.5">
+                                <button type="button" onclick="copyJessicaPixPayload()" class="px-4 py-2.5 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer">
+                                    <i data-lucide="${jessicaBillingState.copiedPix ? "check" : "copy"}" class="w-4 h-4"></i>
+                                    <span>${jessicaBillingState.copiedPix ? "Pix copiado!" : "Copiar Pix Copia e Cola"}</span>
+                                </button>
+                                <button type="button" onclick="checkJessicaBillingNow()" ${jessicaBillingState.isChecking ? "disabled" : ""} class="px-4 py-2.5 rounded-full bg-brand-dark hover:bg-gray-900 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60">
+                                    <i data-lucide="${jessicaBillingState.isChecking ? "loader-2" : "shield-check"}" class="w-4 h-4 ${jessicaBillingState.isChecking ? "animate-spin" : ""}"></i>
+                                    <span>${jessicaBillingState.isChecking ? "Verificando no Asaas..." : "Já paguei · verificar agora"}</span>
+                                </button>
+                                ${safeInvoiceUrl ? `
+                                    <a href="${escapeBillingHtml(safeInvoiceUrl)}" target="_blank" rel="noopener noreferrer" class="px-4 py-2.5 rounded-full bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 text-xs font-semibold flex items-center gap-1.5">
+                                        <span>Abrir fatura Asaas</span>
+                                        <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+                                    </a>` : ""}
+                            </div>
+                            <p class="text-[11px] text-gray-500">Assim que o banco confirmar o Pix, o Asaas avisa o sistema automaticamente e este aviso desaparece na hora.</p>
+                        </div>
+                    </div>
+                `;
+            } else {
+                const cpfPlaceholder = asaas.cpfCnpjMasked
+                    ? `Salvo: ${asaas.cpfCnpjMasked} (opcional alterar)`
+                    : "Somente números (11 ou 14 dígitos)";
+
+                bodyContentHtml = `
+                    <form id="jf-billing-charge-form" onsubmit="handleGenerateJessicaPix(event)" class="space-y-4">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                                <h3 class="text-sm font-bold text-gray-800">Gerar QR Code Pix Automático (Asaas · ${escapeBillingHtml(amountLabel)}/mês)</h3>
+                                <p class="text-xs text-gray-500 mt-0.5">Informe seu CPF/CNPJ apenas na primeira emissão para ativar a cobrança mensal do dia 28 com liberação automática.</p>
+                            </div>
+                            <span class="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">Asaas Pix</span>
+                        </div>
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                            <div>
+                                <label class="block text-xs font-semibold text-gray-700 mb-1">Nome completo ou Razão Social</label>
+                                <input id="jf-billing-payer-name" type="text" required minlength="2" maxlength="100" value="${escapeBillingHtml(jessicaBillingState.payerName)}" oninput="jessicaBillingState.payerName = this.value" placeholder="Jéssica Franco Nails" class="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-800 focus:outline-none focus:border-brand-active" />
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-gray-700 mb-1">CPF ou CNPJ (obrigatório Asaas)</label>
+                                <input id="jf-billing-cpf" type="text" ${asaas.hasCpfCnpj ? "" : "required"} maxlength="18" inputmode="numeric" value="${escapeBillingHtml(jessicaBillingState.cpfCnpj)}" oninput="jessicaBillingState.cpfCnpj = this.value" placeholder="${escapeBillingHtml(cpfPlaceholder)}" class="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-800 focus:outline-none focus:border-brand-active" />
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-gray-700 mb-1">WhatsApp / Celular (opcional)</label>
+                                <input id="jf-billing-phone" type="tel" maxlength="20" value="${escapeBillingHtml(jessicaBillingState.mobilePhone)}" oninput="jessicaBillingState.mobilePhone = this.value" placeholder="(12) 99241-4347" class="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-800 focus:outline-none focus:border-brand-active" />
+                            </div>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2.5">
+                            <button type="submit" ${jessicaBillingState.isGenerating || !asaas.enabled ? "disabled" : ""} class="px-5 py-2.5 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60">
+                                <i data-lucide="${jessicaBillingState.isGenerating ? "loader-2" : "qr-code"}" class="w-4 h-4 ${jessicaBillingState.isGenerating ? "animate-spin" : ""}"></i>
+                                <span>${jessicaBillingState.isGenerating ? "Gerando Pix no Asaas..." : "Gerar QR Code Pix Automático"}</span>
+                            </button>
+                            <button type="button" onclick="checkJessicaBillingNow()" ${jessicaBillingState.isChecking ? "disabled" : ""} class="px-4 py-2.5 rounded-full bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60">
+                                <i data-lucide="refresh-cw" class="w-4 h-4 ${jessicaBillingState.isChecking ? "animate-spin" : ""}"></i>
+                                <span>${jessicaBillingState.isChecking ? "Verificando..." : "Já paguei · verificar agora"}</span>
+                            </button>
+                        </div>
+                        <p class="text-[11px] text-gray-500">Pagamento processado com segurança via <strong>Asaas</strong>. Nos próximos meses, a cobrança Pix do dia 28 aparece pronta automaticamente entre os dias 25 e 28. Nenhum dado da agenda é perdido durante bloqueios.</p>
+                    </form>
+                `;
+            }
+
+            const bodyHtml = (isLocked || jessicaBillingState.expanded)
+                ? `<div class="p-4 sm:p-6 bg-white space-y-4">${errorHtml}${infoHtml}${bodyContentHtml}</div>`
+                : "";
+
+            root.innerHTML = `
+                <section class="${containerClasses}" aria-label="Aviso mensal de pagamento Pix">
+                    <div class="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-gray-200/80">
+                        <div class="flex items-start gap-3">
+                            <div class="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${iconBoxClasses}">
+                                <i data-lucide="${iconName}" class="w-5 h-5"></i>
+                            </div>
+                            <div>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <h2 class="text-sm sm:text-base font-bold text-gray-800">${escapeBillingHtml(cycle.headline)}</h2>
+                                    <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold ${badgeClasses}">${escapeBillingHtml(badgeText)}</span>
+                                </div>
+                                <p class="text-xs text-gray-600 mt-1 leading-relaxed">${escapeBillingHtml(cycle.message)}</p>
+                                <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-500">
+                                    <span><strong class="text-gray-800">Valor mensal:</strong> ${escapeBillingHtml(amountLabel)}</span>
+                                    <span><strong class="text-gray-800">Referência:</strong> ${escapeBillingHtml(cycle.cycleLabel)}</span>
+                                    <span><strong class="text-gray-800">Vencimento:</strong> ${escapeBillingHtml(cycle.dueDateBr)}</span>
+                                    ${!isLocked ? `<span><strong class="text-gray-800">Prazo máximo antes do bloqueio:</strong> ${escapeBillingHtml(cycle.graceEndsDateBr)}</span>` : ""}
+                                </div>
+                            </div>
+                        </div>
+                        ${headerToggleHtml}
+                    </div>
+                    ${bodyHtml}
+                </section>
+            `;
+
+            lucide.createIcons();
+            syncBillingPoll();
+        }
+
+        function toggleJessicaBillingExpanded() {
+            jessicaBillingState.expanded = !jessicaBillingState.expanded;
+            renderJessicaBillingNotice();
+        }
+
+        async function copyJessicaPixPayload() {
+            const payload = jessicaBillingState.status?.asaas?.pendingPayment?.pixPayload;
+            if (!payload) return;
+            try {
+                await navigator.clipboard.writeText(payload);
+                jessicaBillingState.copiedPix = true;
+                jessicaBillingState.errorMessage = "";
+                renderJessicaBillingNotice();
+                setTimeout(() => {
+                    jessicaBillingState.copiedPix = false;
+                    renderJessicaBillingNotice();
+                }, 2600);
+            } catch {
+                jessicaBillingState.errorMessage = "Não foi possível copiar automaticamente. Selecione o código acima e copie manualmente.";
+                renderJessicaBillingNotice();
+            }
+        }
+
+        async function fetchJessicaBillingStatus(opts = {}) {
+            if (!opts.silent) {
+                jessicaBillingState.isChecking = true;
+                if (jessicaBillingState.status?.cycle?.showNotice) renderJessicaBillingNotice();
+            }
+            try {
+                const res = await fetch(`${SAAS_BILLING_API_BASE}/api/jessica-franco/billing-status`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({})
+                });
+                const payload = await res.json().catch(() => null);
+                if (res.ok && payload && payload.ok === true && payload.cycle) {
+                    jessicaBillingState.status = payload;
+                    if (payload.asaas?.payerName && !jessicaBillingState.payerName) {
+                        jessicaBillingState.payerName = payload.asaas.payerName;
+                    }
+                    renderJessicaBillingNotice();
+                    return payload;
+                }
+                return null;
+            } catch {
+                // Fail open on transient network failures so the owner is never accidentally locked out.
+                return null;
+            } finally {
+                jessicaBillingState.isChecking = false;
+                if (!opts.silent && jessicaBillingState.status?.cycle?.showNotice) {
+                    renderJessicaBillingNotice();
+                }
+            }
+        }
+
+        async function checkJessicaBillingNow() {
+            jessicaBillingState.errorMessage = "";
+            jessicaBillingState.infoMessage = "";
+            const updated = await fetchJessicaBillingStatus();
+            if (updated?.cycle?.paid || !updated?.cycle?.showNotice) {
+                return;
+            }
+            jessicaBillingState.infoMessage = "Pagamento ainda aguardando confirmação do Asaas. Se você acabou de fazer o Pix, aguarde alguns segundos e clique novamente.";
+            renderJessicaBillingNotice();
+        }
+
+        async function handleGenerateJessicaPix(event) {
+            event.preventDefault();
+            jessicaBillingState.errorMessage = "";
+            jessicaBillingState.infoMessage = "";
+            jessicaBillingState.isGenerating = true;
+            renderJessicaBillingNotice();
+            try {
+                const res = await fetch(`${SAAS_BILLING_API_BASE}/api/jessica-franco/billing-charge`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        payerName: jessicaBillingState.payerName.trim() || undefined,
+                        cpfCnpj: jessicaBillingState.cpfCnpj.trim() || undefined,
+                        mobilePhone: jessicaBillingState.mobilePhone.trim() || undefined
+                    })
+                });
+                const payload = await res.json().catch(() => null);
+                if (!res.ok || !payload || payload.ok !== true || !payload.cycle) {
+                    jessicaBillingState.errorMessage = payload?.error?.message || "Não foi possível gerar o Pix no Asaas. Verifique os dados e tente novamente.";
+                    return;
+                }
+                jessicaBillingState.status = payload;
+                if (payload.alreadyPaid || payload.cycle.paid) {
+                    jessicaBillingState.infoMessage = "Pagamento já confirmado no Asaas!";
+                } else {
+                    jessicaBillingState.cpfCnpj = "";
+                    jessicaBillingState.infoMessage = "QR Code Pix gerado pelo Asaas! Assim que o banco confirmar o pagamento, a liberação acontece automaticamente.";
+                }
+            } catch {
+                jessicaBillingState.errorMessage = "Falha de conexão com o Asaas. Tente novamente em instantes.";
+            } finally {
+                jessicaBillingState.isGenerating = false;
+                renderJessicaBillingNotice();
+            }
+        }
+
         // --- INICIALIZAÇÃO DIRETA (LOGIN REMOVIDO PARA TESTE) ---
         window.addEventListener('DOMContentLoaded', (event) => {
             renderAdminServicesTable();
             fetchData();
+            fetchJessicaBillingStatus({ silent: true });
             setInterval(fetchData, 20000);
             lucide.createIcons();
         });
