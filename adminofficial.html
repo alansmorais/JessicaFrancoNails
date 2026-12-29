@@ -1509,21 +1509,35 @@
         document.getElementById('finDate').value = new Date().toISOString().slice(0,10);
 
         // ==========================================
-        // COBRANÇA MENSAL PIX ASAAS (DIA 28 + 2 DIAS DE AVISO)
+        // COBRANÇA MENSAL PIX DIRETO (DIA 28 + 2 DIAS DE AVISO · CONFERÊNCIA MANUAL)
         // ==========================================
         const SAAS_BILLING_API_BASE = "https://alansm-booking-api-production.alanpkmorais.workers.dev";
+        const DIRECT_PIX_CONFIG = {
+            key: "34776327880",
+            keyFormatted: "347.763.278-80",
+            keyType: "CPF",
+            recipientName: "Alan da Silva Morais",
+            recipientCity: "Sao Sebastiao",
+            amountMinor: 5000,
+            amountFormatted: "R$ 50,00",
+            billingDay: 28,
+            noticeStartDay: 25,
+            graceDays: 2,
+            billingStartCycle: "2026-12"
+        };
+
         const jessicaBillingState = {
             status: null,
             expanded: true,
             isChecking: false,
-            isGenerating: false,
+            isReporting: false,
             errorMessage: "",
             infoMessage: "",
+            copiedKey: false,
             copiedPix: false,
             payerName: "Jéssica Franco Nails",
-            cpfCnpj: "",
-            mobilePhone: "",
-            pollTimer: null
+            paymentNote: "",
+            reportedLocal: false
         };
 
         function escapeBillingHtml(value) {
@@ -1533,6 +1547,308 @@
                 .replace(/>/g, "&gt;")
                 .replace(/"/g, "&quot;")
                 .replace(/'/g, "&#39;");
+        }
+
+        function crc16Ccitt(payload) {
+            let crc = 0xffff;
+            for (let i = 0; i < payload.length; i++) {
+                crc ^= payload.charCodeAt(i) << 8;
+                for (let bit = 0; bit < 8; bit++) {
+                    crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+                }
+            }
+            return crc.toString(16).toUpperCase().padStart(4, "0");
+        }
+
+        function buildDirectPixBrCode({ key, name, city, amountMinor, txid }) {
+            const emv = (id, val) => `${id}${String(val).length.toString().padStart(2, "0")}${val}`;
+            const asciiUpper = (v, max) =>
+                String(v || "")
+                    .normalize("NFKD")
+                    .replace(/[\u0300-\u036f]/g, "")
+                    .replace(/[^A-Za-z0-9 ]+/g, " ")
+                    .trim()
+                    .replace(/\s+/g, " ")
+                    .toUpperCase()
+                    .slice(0, max);
+            const cleanKey = String(key || DIRECT_PIX_CONFIG.key).trim();
+            const cleanName = asciiUpper(name || DIRECT_PIX_CONFIG.recipientName, 25) || "ALAN DA SILVA MORAIS";
+            const cleanCity = asciiUpper(city || DIRECT_PIX_CONFIG.recipientCity, 15) || "SAO SEBASTIAO";
+            const cleanTxid = String(txid || "JESSICAFRANCO").replace(/[^A-Za-z0-9]/g, "").slice(0, 25) || "***";
+            const amountStr = Number.isSafeInteger(amountMinor) && amountMinor > 0 ? (amountMinor / 100).toFixed(2) : "";
+            const merchantAccountInfo = emv("00", "br.gov.bcb.pix") + emv("01", cleanKey);
+            const additionalData = emv("05", cleanTxid);
+            const withoutCrc =
+                emv("00", "01") +
+                emv("26", merchantAccountInfo) +
+                emv("52", "0000") +
+                emv("53", "986") +
+                (amountStr ? emv("54", amountStr) : "") +
+                emv("58", "BR") +
+                emv("59", cleanName) +
+                emv("60", cleanCity) +
+                emv("62", additionalData) +
+                "6304";
+            return withoutCrc + crc16Ccitt(withoutCrc);
+        }
+
+        // Pure-JS ISO/IEC 18004 QR Code (Byte mode, ECC-L, Versions 1-10) SVG renderer for Pix BR Codes
+        const renderDirectPixQrSvg = (() => {
+            const EXP = new Uint8Array(512);
+            const LOG = new Uint8Array(256);
+            let x = 1;
+            for (let i = 0; i < 255; i++) {
+                EXP[i] = x;
+                LOG[x] = i;
+                x <<= 1;
+                if (x & 0x100) x ^= 0x11d;
+            }
+            for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+            const gfMul = (a, b) => (a === 0 || b === 0 ? 0 : EXP[LOG[a] + LOG[b]]);
+            const rsGenerator = (degree) => {
+                let poly = [1];
+                for (let i = 0; i < degree; i++) {
+                    const next = new Array(poly.length + 1).fill(0);
+                    for (let j = 0; j < poly.length; j++) {
+                        next[j] ^= poly[j];
+                        next[j + 1] ^= gfMul(poly[j], EXP[i]);
+                    }
+                    poly = next;
+                }
+                return poly;
+            };
+            const rsRemainder = (data, ecLen) => {
+                const gen = rsGenerator(ecLen);
+                const rem = new Uint8Array(ecLen);
+                for (const byte of data) {
+                    const factor = byte ^ rem[0];
+                    rem.copyWithin(0, 1);
+                    rem[ecLen - 1] = 0;
+                    for (let j = 0; j < ecLen; j++) rem[j] ^= gfMul(gen[j + 1], factor);
+                }
+                return rem;
+            };
+            const VERSIONS_L = [
+                [1, 21, 19, 7, 1, 19, 0, 0, []],
+                [2, 25, 34, 10, 1, 34, 0, 0, [6, 18]],
+                [3, 29, 55, 15, 1, 55, 0, 0, [6, 22]],
+                [4, 33, 80, 20, 1, 80, 0, 0, [6, 26]],
+                [5, 37, 108, 26, 1, 108, 0, 0, [6, 30]],
+                [6, 41, 136, 18, 2, 68, 0, 0, [6, 34]],
+                [7, 45, 156, 20, 2, 78, 0, 0, [6, 22, 38]],
+                [8, 49, 194, 24, 2, 97, 0, 0, [6, 24, 42]],
+                [9, 53, 232, 30, 2, 116, 0, 0, [6, 26, 46]],
+                [10, 57, 274, 18, 2, 68, 2, 69, [6, 28, 50]]
+            ];
+            return (payload, pixelSize = 192) => {
+                try {
+                    const bytes = new TextEncoder().encode(String(payload || ""));
+                    let spec = null;
+                    for (const v of VERSIONS_L) {
+                        const countBits = v[0] <= 9 ? 8 : 16;
+                        if (Math.ceil((4 + countBits + bytes.length * 8) / 8) <= v[2]) {
+                            spec = v;
+                            break;
+                        }
+                    }
+                    if (!spec) return "";
+                    const [version, size, dataCap, ecPerBlock, g1Blocks, g1Data, g2Blocks, g2Data, align] = spec;
+                    const countBits = version <= 9 ? 8 : 16;
+                    const bits = [];
+                    const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); };
+                    pushBits(0b0100, 4);
+                    pushBits(bytes.length, countBits);
+                    for (const b of bytes) pushBits(b, 8);
+                    pushBits(0, Math.min(4, dataCap * 8 - bits.length));
+                    while (bits.length % 8 !== 0) bits.push(0);
+                    const dataBytes = [];
+                    for (let i = 0; i < bits.length; i += 8) {
+                        let b = 0;
+                        for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+                        dataBytes.push(b);
+                    }
+                    let padToggle = true;
+                    while (dataBytes.length < dataCap) { dataBytes.push(padToggle ? 0xec : 0x11); padToggle = !padToggle; }
+                    const blocks = [], ecs = [];
+                    let offset = 0;
+                    for (let i = 0; i < g1Blocks; i++) { const blk = dataBytes.slice(offset, offset + g1Data); offset += g1Data; blocks.push(blk); ecs.push(rsRemainder(blk, ecPerBlock)); }
+                    for (let i = 0; i < g2Blocks; i++) { const blk = dataBytes.slice(offset, offset + g2Data); offset += g2Data; blocks.push(blk); ecs.push(rsRemainder(blk, ecPerBlock)); }
+                    const codewords = [];
+                    const maxDataLen = Math.max(g1Data, g2Data);
+                    for (let i = 0; i < maxDataLen; i++) for (const blk of blocks) if (i < blk.length) codewords.push(blk[i]);
+                    for (let i = 0; i < ecPerBlock; i++) for (const ec of ecs) codewords.push(ec[i]);
+                    const grid = Array.from({ length: size }, () => new Int8Array(size).fill(-1));
+                    const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
+                    const setFunc = (r, c, dark) => { if (r >= 0 && c >= 0 && r < size && c < size) { grid[r][c] = dark ? 1 : 0; isFunc[r][c] = 1; } };
+                    const drawFinder = (top, left) => {
+                        for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
+                            const dark = (r >= 0 && r <= 6 && (c === 0 || c === 6)) || (c >= 0 && c <= 6 && (r === 0 || r === 6)) || (r >= 2 && r <= 4 && c >= 2 && c <= 4);
+                            setFunc(top + r, left + c, dark);
+                        }
+                    };
+                    drawFinder(0, 0); drawFinder(0, size - 7); drawFinder(size - 7, 0);
+                    for (let i = 8; i < size - 8; i++) { setFunc(6, i, i % 2 === 0); setFunc(i, 6, i % 2 === 0); }
+                    for (const r of align) for (const c of align) {
+                        if ((r === 6 && c === 6) || (r === 6 && c === size - 7) || (r === size - 7 && c === 6)) continue;
+                        for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) setFunc(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+                    }
+                    setFunc(size - 8, 8, true);
+                    for (let i = 0; i <= 8; i++) if (i !== 6) { if (!isFunc[8][i]) setFunc(8, i, false); if (!isFunc[i][8]) setFunc(i, 8, false); }
+                    for (let i = size - 8; i < size; i++) { setFunc(8, i, false); setFunc(i, 8, false); }
+                    if (version >= 7) {
+                        let rem = version;
+                        for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >> 11) * 0x1f25);
+                        const vBits = (version << 12) | rem;
+                        for (let i = 0; i < 18; i++) {
+                            const bit = ((vBits >> i) & 1) === 1;
+                            const a = size - 11 + (i % 3), b = Math.floor(i / 3);
+                            setFunc(a, b, bit); setFunc(b, a, bit);
+                        }
+                    }
+                    const cwBits = [];
+                    for (const cw of codewords) for (let i = 7; i >= 0; i--) cwBits.push((cw >> i) & 1);
+                    let bitIdx = 0, upward = true;
+                    for (let col = size - 1; col >= 1; col -= 2) {
+                        if (col === 6) col--;
+                        for (let step = 0; step < size; step++) {
+                            const r = upward ? size - 1 - step : step;
+                            for (let d = 0; d < 2; d++) {
+                                const c = col - d;
+                                if (!isFunc[r][c]) {
+                                    const bit = bitIdx < cwBits.length ? cwBits[bitIdx++] : 0;
+                                    grid[r][c] = (r + c) % 2 === 0 ? bit ^ 1 : bit;
+                                }
+                            }
+                        }
+                        upward = !upward;
+                    }
+                    const fmt = 0x77c4;
+                    for (let i = 0; i <= 5; i++) setFunc(8, i, ((fmt >> (14 - i)) & 1) === 1);
+                    setFunc(8, 7, ((fmt >> 8) & 1) === 1);
+                    setFunc(8, 8, ((fmt >> 7) & 1) === 1);
+                    setFunc(7, 8, ((fmt >> 6) & 1) === 1);
+                    for (let i = 9; i < 15; i++) setFunc(14 - i, 8, ((fmt >> (14 - i)) & 1) === 1);
+                    for (let i = 0; i < 8; i++) setFunc(8, size - 1 - i, ((fmt >> i) & 1) === 1);
+                    for (let i = 8; i < 15; i++) setFunc(size - 15 + i, 8, ((fmt >> i) & 1) === 1);
+                    const quiet = 4, total = size + quiet * 2;
+                    let d = "";
+                    for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) if (grid[r][c] === 1) d += `M${c + quiet},${r + quiet}h1v1h-1z`;
+                    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${pixelSize}" height="${pixelSize}" role="img" aria-label="QR Code Pix" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#ffffff"/><path d="${d}" fill="#111827"/></svg>`;
+                } catch {
+                    return "";
+                }
+            };
+        })();
+
+        function evaluateJessicaLocalFallbackStatus() {
+            const parts = new Intl.DateTimeFormat("en-CA", {
+                timeZone: "America/Sao_Paulo",
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit"
+            }).formatToParts(new Date());
+            const yStr = parts.find((p) => p.type === "year")?.value || "2026";
+            const mStr = parts.find((p) => p.type === "month")?.value || "12";
+            const dStr = parts.find((p) => p.type === "day")?.value || "28";
+            const day = Number(dStr);
+            const todayIso = `${yStr}-${mStr}-${dStr}`;
+            const cycleMonth = `${yStr}-${mStr}`;
+            const addDaysIso = (iso, n) => {
+                const [yy, mm, dd] = iso.split("-").map(Number);
+                const dt = new Date(Date.UTC(yy, mm - 1, dd + n));
+                return `${String(dt.getUTCFullYear()).padStart(4, "0")}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+            };
+            const diffDaysIso = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
+            const fmtBr = (iso) => { const [yy, mm, dd] = iso.split("-"); return `${dd}/${mm}/${yy}`; };
+            const fmtCycle = (cm) => { const [yy, mm] = cm.split("-"); return `${mm}/${yy}`; };
+
+            const dueDate = `${cycleMonth}-28`;
+            const graceEndsDate = addDaysIso(dueDate, 2);
+            const lockDate = addDaysIso(dueDate, 3);
+            let cycle = {
+                cycleMonth,
+                cycleLabel: fmtCycle(cycleMonth),
+                todayIso,
+                dueDate,
+                dueDateBr: fmtBr(dueDate),
+                graceEndsDate,
+                graceEndsDateBr: fmtBr(graceEndsDate),
+                lockDate,
+                lockDateBr: fmtBr(lockDate),
+                phase: "upcoming",
+                showNotice: false,
+                locked: false,
+                paid: false,
+                daysUntilDue: Math.max(0, 28 - day),
+                graceDaysRemaining: 2,
+                headline: "",
+                message: ""
+            };
+
+            if (cycleMonth >= DIRECT_PIX_CONFIG.billingStartCycle) {
+                if (day >= 25 && day < 28) {
+                    const left = 28 - day;
+                    cycle.phase = "due_soon";
+                    cycle.showNotice = true;
+                    cycle.daysUntilDue = left;
+                    cycle.headline = `Fechamento do mês chegando · Mensalidade vence em ${cycle.dueDateBr}`;
+                    cycle.message = `Falta${left === 1 ? "" : "m"} ${left} dia${left === 1 ? "" : "s"} para o vencimento (dia 28). Faça o Pix direto para a chave abaixo e clique em "Já fiz o Pix" para conferência manual.`;
+                } else if (day === 28) {
+                    cycle.phase = "due_today";
+                    cycle.showNotice = true;
+                    cycle.daysUntilDue = 0;
+                    cycle.headline = `Fechamento do mês · Mensalidade vence hoje (${cycle.dueDateBr})`;
+                    cycle.message = "A mensalidade vence hoje (dia 28). Realize o pagamento direto via Pix abaixo e avise para conferência manual.";
+                } else if (todayIso <= graceEndsDate) {
+                    const remaining = Math.max(1, diffDaysIso(todayIso, lockDate));
+                    cycle.phase = "grace_period";
+                    cycle.showNotice = true;
+                    cycle.daysUntilDue = 0;
+                    cycle.graceDaysRemaining = remaining;
+                    cycle.headline = remaining === 1
+                        ? `Último dia antes do bloqueio · Mensalidade vencida em ${cycle.dueDateBr}`
+                        : `Mensalidade vencida (${cycle.dueDateBr}) · Prazo extra de 2 dias antes do bloqueio`;
+                    cycle.message = `O vencimento do dia ${cycle.dueDateBr} passou. Você tem prazo extra até ${cycle.graceEndsDateBr} (restam ${remaining} dia${remaining === 1 ? "" : "s"}) antes do bloqueio do painel em ${cycle.lockDateBr}. Nenhum dado da agenda é perdido.`;
+                } else if (todayIso >= lockDate) {
+                    // Fallback stays non-locking until the Worker confirms status from Firestore
+                    cycle.phase = "grace_period";
+                    cycle.showNotice = true;
+                    cycle.locked = false;
+                    cycle.daysUntilDue = 0;
+                    cycle.graceDaysRemaining = 1;
+                    cycle.headline = `Mensalidade de ${cycle.dueDateBr} em aberto · Aguardando pagamento Pix`;
+                    cycle.message = `A mensalidade de ${cycle.dueDateBr} está em aberto. Realize o Pix direto abaixo e clique em "Já fiz o Pix" para conferência manual.`;
+                }
+            }
+
+            const txid = `JESSICA${cycleMonth.replace("-", "")}`;
+            return {
+                ok: true,
+                fallback: true,
+                tenantId: "jessica-franco",
+                amountMinor: DIRECT_PIX_CONFIG.amountMinor,
+                amountFormatted: DIRECT_PIX_CONFIG.amountFormatted,
+                paymentMode: "direct_pix",
+                paymentStatus: jessicaBillingState.reportedLocal ? "pending_review" : "none",
+                cycle,
+                pix: {
+                    key: DIRECT_PIX_CONFIG.key,
+                    keyFormatted: DIRECT_PIX_CONFIG.keyFormatted,
+                    keyType: DIRECT_PIX_CONFIG.keyType,
+                    recipientName: DIRECT_PIX_CONFIG.recipientName,
+                    recipientCity: DIRECT_PIX_CONFIG.recipientCity,
+                    amountMinor: DIRECT_PIX_CONFIG.amountMinor,
+                    amountFormatted: DIRECT_PIX_CONFIG.amountFormatted,
+                    txid,
+                    brCode: buildDirectPixBrCode({
+                        key: DIRECT_PIX_CONFIG.key,
+                        name: DIRECT_PIX_CONFIG.recipientName,
+                        city: DIRECT_PIX_CONFIG.recipientCity,
+                        amountMinor: DIRECT_PIX_CONFIG.amountMinor,
+                        txid
+                    })
+                }
+            };
         }
 
         function setAdminLockState(locked) {
@@ -1547,23 +1863,18 @@
             }
         }
 
-        function stopBillingPoll() {
-            if (jessicaBillingState.pollTimer) {
-                clearInterval(jessicaBillingState.pollTimer);
-                jessicaBillingState.pollTimer = null;
-            }
-        }
-
-        function syncBillingPoll() {
-            const st = jessicaBillingState.status;
-            const shouldPoll = Boolean(st?.cycle?.showNotice && st?.asaas?.pendingPayment?.pixPayload);
-            if (shouldPoll && !jessicaBillingState.pollTimer) {
-                jessicaBillingState.pollTimer = setInterval(() => {
-                    fetchJessicaBillingStatus({ silent: true });
-                }, 15000);
-            } else if (!shouldPoll) {
-                stopBillingPoll();
-            }
+        function resolveDirectPixData(st) {
+            const cycleMonth = st?.cycle?.cycleMonth || "2026-12";
+            const txid = st?.pix?.txid || `JESSICA${String(cycleMonth).replace("-", "")}`;
+            const key = st?.pix?.key || DIRECT_PIX_CONFIG.key;
+            const keyFormatted = st?.pix?.keyFormatted || DIRECT_PIX_CONFIG.keyFormatted;
+            const keyType = st?.pix?.keyType || DIRECT_PIX_CONFIG.keyType;
+            const recipientName = st?.pix?.recipientName || DIRECT_PIX_CONFIG.recipientName;
+            const recipientCity = st?.pix?.recipientCity || DIRECT_PIX_CONFIG.recipientCity;
+            const amountMinor = Number.isSafeInteger(st?.pix?.amountMinor) ? st.pix.amountMinor : DIRECT_PIX_CONFIG.amountMinor;
+            const amountFormatted = st?.pix?.amountFormatted || st?.amountFormatted || DIRECT_PIX_CONFIG.amountFormatted;
+            const brCode = st?.pix?.brCode || buildDirectPixBrCode({ key, name: recipientName, city: recipientCity, amountMinor, txid });
+            return { key, keyFormatted, keyType, recipientName, recipientCity, amountMinor, amountFormatted, txid, brCode };
         }
 
         function renderJessicaBillingNotice() {
@@ -1575,16 +1886,15 @@
                 root.classList.add("hidden");
                 root.innerHTML = "";
                 setAdminLockState(false);
-                stopBillingPoll();
                 return;
             }
 
             const cycle = st.cycle;
-            const asaas = st.asaas || {};
+            const pix = resolveDirectPixData(st);
             const isLocked = Boolean(cycle.locked);
             const isGrace = cycle.phase === "grace_period";
-            const amountLabel = st.amountFormatted || asaas.pendingPayment?.amountFormatted || "R$ 50,00";
-            const pendingPayment = asaas.pendingPayment || null;
+            const isPendingReview = st.paymentStatus === "pending_review" || jessicaBillingState.reportedLocal;
+            const qrSvg = renderDirectPixQrSvg(pix.brCode, 188);
 
             setAdminLockState(isLocked);
             root.classList.remove("hidden");
@@ -1599,24 +1909,25 @@
                 ? "bg-red-100 text-red-700 border border-red-200"
                 : "bg-amber-100 text-amber-800 border border-amber-200";
 
-            const badgeClasses = isLocked || isGrace
-                ? "bg-red-100 text-red-800 border border-red-200"
-                : "bg-amber-100 text-amber-900 border border-amber-200";
+            const badgeClasses = isPendingReview
+                ? "bg-blue-100 text-blue-800 border border-blue-200"
+                : (isLocked || isGrace)
+                    ? "bg-red-100 text-red-800 border border-red-200"
+                    : "bg-amber-100 text-amber-900 border border-amber-200";
 
-            const badgeText = isLocked
-                ? "Acesso bloqueado · Pix pendente"
-                : isGrace
-                    ? (cycle.graceDaysRemaining === 1
-                        ? "Último dia antes do bloqueio"
-                        : `Prazo extra: restam ${cycle.graceDaysRemaining} dias`)
-                    : (cycle.phase === "due_today"
-                        ? "Vence hoje · Dia 28"
-                        : "Fechamento do mês · Vence dia 28");
+            const badgeText = isPendingReview
+                ? "Pix avisado · Aguardando conferência"
+                : isLocked
+                    ? "Acesso bloqueado · Pix pendente"
+                    : isGrace
+                        ? (cycle.graceDaysRemaining === 1
+                            ? "Último dia antes do bloqueio"
+                            : `Prazo extra: restam ${cycle.graceDaysRemaining} dias`)
+                        : (cycle.phase === "due_today"
+                            ? "Vence hoje · Dia 28"
+                            : "Fechamento do mês · Vence dia 28");
 
             const iconName = isLocked ? "lock" : isGrace ? "alert-triangle" : "qr-code";
-            const safeInvoiceUrl = pendingPayment?.invoiceUrl && /^https?:\/\//i.test(pendingPayment.invoiceUrl)
-                ? pendingPayment.invoiceUrl
-                : "";
 
             const headerToggleHtml = !isLocked
                 ? `<button type="button" onclick="toggleJessicaBillingExpanded()" class="self-start sm:self-center px-3.5 py-1.5 rounded-full bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer">
@@ -1633,99 +1944,61 @@
                 ? `<div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">${escapeBillingHtml(jessicaBillingState.infoMessage)}</div>`
                 : "";
 
-            let bodyContentHtml = "";
-            if (pendingPayment && pendingPayment.pixPayload) {
-                const qrHtml = pendingPayment.encodedImage
-                    ? `<img src="data:image/png;base64,${escapeBillingHtml(pendingPayment.encodedImage)}" alt="QR Code Pix Asaas" class="w-48 h-48 object-contain rounded-lg bg-white p-1 border border-gray-200" />`
-                    : `<div class="w-48 h-48 flex flex-col items-center justify-center rounded-lg bg-white border border-dashed border-amber-400 text-center p-4">
-                            <i data-lucide="qr-code" class="w-9 h-9 text-amber-500 mb-2"></i>
-                            <span class="text-xs text-gray-500">Use o código Pix Copia e Cola ao lado ou abra a fatura Asaas.</span>
-                       </div>`;
+            const pendingReviewBanner = isPendingReview
+                ? `<div class="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-xs flex items-start gap-2">
+                        <i data-lucide="clock" class="w-4 h-4 mt-0.5 shrink-0 text-blue-700"></i>
+                        <span><strong>Pagamento avisado!</strong> Estamos conferindo o seu Pix manualmente. Assim que for confirmado, este aviso desaparece automaticamente.</span>
+                   </div>`
+                : "";
 
-                bodyContentHtml = `
+            const bodyHtml = (isLocked || jessicaBillingState.expanded)
+                ? `<div class="p-4 sm:p-6 bg-white space-y-4">
+                    ${errorHtml}
+                    ${infoHtml}
+                    ${pendingReviewBanner}
                     <div class="grid grid-cols-1 md:grid-cols-[220px_1fr] gap-5 items-start">
                         <div class="flex flex-col items-center justify-center p-4 rounded-2xl border border-gray-200 bg-gray-50/70">
-                            ${qrHtml}
-                            <span class="mt-2 text-[11px] text-gray-500 text-center">Escaneie com o app do seu banco</span>
+                            ${qrSvg ? `<div class="rounded-lg bg-white p-1.5 border border-gray-200">${qrSvg}</div>` : ""}
+                            <span class="mt-2 text-[11px] text-gray-500 text-center">Escaneie o QR Code no app do seu banco</span>
                         </div>
                         <div class="space-y-3 min-w-0">
                             <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
                                 <i data-lucide="badge-check" class="w-3.5 h-3.5"></i>
-                                <span>Assinatura Mensal Recorrente · Asaas Pix (Liberação automática)</span>
+                                <span>Pix Direto · Conferência Manual · ${escapeBillingHtml(pix.amountFormatted)}</span>
                             </div>
-                            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-600">
-                                <span><strong class="text-gray-800">Cobrança:</strong> <code class="px-1.5 py-0.5 rounded bg-gray-100 text-gray-800 text-[11px]">${escapeBillingHtml(pendingPayment.paymentId || "—")}</code></span>
-                                <span><strong class="text-gray-800">Valor:</strong> ${escapeBillingHtml(pendingPayment.amountFormatted || amountLabel)}</span>
-                                ${pendingPayment.dueDateBr ? `<span><strong class="text-gray-800">Vencimento fatura:</strong> ${escapeBillingHtml(pendingPayment.dueDateBr)}</span>` : ""}
+                            <div class="p-3 rounded-xl bg-gray-50 border border-gray-200 space-y-1.5 text-xs text-gray-700">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <span><strong>Chave Pix (${escapeBillingHtml(pix.keyType)}):</strong> <code class="px-1.5 py-0.5 rounded bg-white border border-gray-200 font-mono text-gray-900">${escapeBillingHtml(pix.keyFormatted)}</code></span>
+                                    <button type="button" onclick="copyJessicaPixKey()" class="px-3 py-1 rounded-full bg-white hover:bg-gray-100 border border-gray-300 text-gray-800 text-[11px] font-bold flex items-center gap-1 cursor-pointer">
+                                        <i data-lucide="${jessicaBillingState.copiedKey ? "check" : "copy"}" class="w-3.5 h-3.5"></i>
+                                        <span>${jessicaBillingState.copiedKey ? "Chave copiada!" : "Copiar chave Pix"}</span>
+                                    </button>
+                                </div>
+                                <div><strong>Favorecido:</strong> ${escapeBillingHtml(pix.recipientName)}</div>
+                                <div><strong>Valor:</strong> ${escapeBillingHtml(pix.amountFormatted)} &nbsp;·&nbsp; <strong>Identificador:</strong> <code class="text-[11px]">${escapeBillingHtml(pix.txid)}</code></div>
                             </div>
                             <div>
-                                <label class="block text-xs font-bold text-gray-800 mb-1">Pix Copia e Cola (Asaas)</label>
-                                <textarea id="jf-pix-payload" readonly rows="3" class="w-full rounded-xl border border-gray-200 bg-gray-50 p-2.5 font-mono text-[11px] text-gray-800 focus:outline-none">${escapeBillingHtml(pendingPayment.pixPayload)}</textarea>
+                                <label class="block text-xs font-bold text-gray-800 mb-1">Pix Copia e Cola</label>
+                                <textarea id="jf-pix-payload" readonly rows="2" class="w-full rounded-xl border border-gray-200 bg-gray-50 p-2.5 font-mono text-[11px] text-gray-800 focus:outline-none">${escapeBillingHtml(pix.brCode)}</textarea>
                             </div>
                             <div class="flex flex-wrap items-center gap-2.5">
                                 <button type="button" onclick="copyJessicaPixPayload()" class="px-4 py-2.5 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer">
                                     <i data-lucide="${jessicaBillingState.copiedPix ? "check" : "copy"}" class="w-4 h-4"></i>
                                     <span>${jessicaBillingState.copiedPix ? "Pix copiado!" : "Copiar Pix Copia e Cola"}</span>
                                 </button>
-                                <button type="button" onclick="checkJessicaBillingNow()" ${jessicaBillingState.isChecking ? "disabled" : ""} class="px-4 py-2.5 rounded-full bg-brand-dark hover:bg-gray-900 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60">
-                                    <i data-lucide="${jessicaBillingState.isChecking ? "loader-2" : "shield-check"}" class="w-4 h-4 ${jessicaBillingState.isChecking ? "animate-spin" : ""}"></i>
-                                    <span>${jessicaBillingState.isChecking ? "Verificando no Asaas..." : "Já paguei · verificar agora"}</span>
+                                <button type="button" onclick="handleReportJessicaDirectPix()" ${jessicaBillingState.isReporting ? "disabled" : ""} class="px-4 py-2.5 rounded-full bg-brand-dark hover:bg-gray-900 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60">
+                                    <i data-lucide="${jessicaBillingState.isReporting ? "loader-2" : "send"}" class="w-4 h-4 ${jessicaBillingState.isReporting ? "animate-spin" : ""}"></i>
+                                    <span>${jessicaBillingState.isReporting ? "Enviando aviso..." : (isPendingReview ? "Avisar novamente" : "Já fiz o Pix · Avisar")}</span>
                                 </button>
-                                ${safeInvoiceUrl ? `
-                                    <a href="${escapeBillingHtml(safeInvoiceUrl)}" target="_blank" rel="noopener noreferrer" class="px-4 py-2.5 rounded-full bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 text-xs font-semibold flex items-center gap-1.5">
-                                        <span>Abrir fatura Asaas</span>
-                                        <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
-                                    </a>` : ""}
+                                <button type="button" onclick="checkJessicaBillingNow()" ${jessicaBillingState.isChecking ? "disabled" : ""} class="px-4 py-2.5 rounded-full bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60">
+                                    <i data-lucide="refresh-cw" class="w-4 h-4 ${jessicaBillingState.isChecking ? "animate-spin" : ""}"></i>
+                                    <span>${jessicaBillingState.isChecking ? "Verificando..." : "Verificar liberação"}</span>
+                                </button>
                             </div>
-                            <p class="text-[11px] text-gray-500">Assim que o banco confirmar o Pix, o Asaas avisa o sistema automaticamente e este aviso desaparece na hora.</p>
+                            <p class="text-[11px] text-gray-500">Após fazer o Pix direto para a chave <strong>${escapeBillingHtml(pix.keyFormatted)}</strong>, clique em <strong>Já fiz o Pix · Avisar</strong>. Assim que o pagamento for conferido manualmente, o painel é liberado normalmente.</p>
                         </div>
                     </div>
-                `;
-            } else {
-                const cpfPlaceholder = asaas.cpfCnpjMasked
-                    ? `Salvo: ${asaas.cpfCnpjMasked} (opcional alterar)`
-                    : "Somente números (11 ou 14 dígitos)";
-
-                bodyContentHtml = `
-                    <form id="jf-billing-charge-form" onsubmit="handleGenerateJessicaPix(event)" class="space-y-4">
-                        <div class="flex flex-wrap items-center justify-between gap-2">
-                            <div>
-                                <h3 class="text-sm font-bold text-gray-800">Gerar QR Code Pix Automático (Asaas · ${escapeBillingHtml(amountLabel)}/mês)</h3>
-                                <p class="text-xs text-gray-500 mt-0.5">Informe seu CPF/CNPJ apenas na primeira emissão para ativar a cobrança mensal do dia 28 com liberação automática.</p>
-                            </div>
-                            <span class="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">Asaas Pix</span>
-                        </div>
-                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-                            <div>
-                                <label class="block text-xs font-semibold text-gray-700 mb-1">Nome completo ou Razão Social</label>
-                                <input id="jf-billing-payer-name" type="text" required minlength="2" maxlength="100" value="${escapeBillingHtml(jessicaBillingState.payerName)}" oninput="jessicaBillingState.payerName = this.value" placeholder="Jéssica Franco Nails" class="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-800 focus:outline-none focus:border-brand-active" />
-                            </div>
-                            <div>
-                                <label class="block text-xs font-semibold text-gray-700 mb-1">CPF ou CNPJ (obrigatório Asaas)</label>
-                                <input id="jf-billing-cpf" type="text" ${asaas.hasCpfCnpj ? "" : "required"} maxlength="18" inputmode="numeric" value="${escapeBillingHtml(jessicaBillingState.cpfCnpj)}" oninput="jessicaBillingState.cpfCnpj = this.value" placeholder="${escapeBillingHtml(cpfPlaceholder)}" class="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-800 focus:outline-none focus:border-brand-active" />
-                            </div>
-                            <div>
-                                <label class="block text-xs font-semibold text-gray-700 mb-1">WhatsApp / Celular (opcional)</label>
-                                <input id="jf-billing-phone" type="tel" maxlength="20" value="${escapeBillingHtml(jessicaBillingState.mobilePhone)}" oninput="jessicaBillingState.mobilePhone = this.value" placeholder="(12) 99241-4347" class="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-800 focus:outline-none focus:border-brand-active" />
-                            </div>
-                        </div>
-                        <div class="flex flex-wrap items-center gap-2.5">
-                            <button type="submit" ${jessicaBillingState.isGenerating || !asaas.enabled ? "disabled" : ""} class="px-5 py-2.5 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60">
-                                <i data-lucide="${jessicaBillingState.isGenerating ? "loader-2" : "qr-code"}" class="w-4 h-4 ${jessicaBillingState.isGenerating ? "animate-spin" : ""}"></i>
-                                <span>${jessicaBillingState.isGenerating ? "Gerando Pix no Asaas..." : "Gerar QR Code Pix Automático"}</span>
-                            </button>
-                            <button type="button" onclick="checkJessicaBillingNow()" ${jessicaBillingState.isChecking ? "disabled" : ""} class="px-4 py-2.5 rounded-full bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60">
-                                <i data-lucide="refresh-cw" class="w-4 h-4 ${jessicaBillingState.isChecking ? "animate-spin" : ""}"></i>
-                                <span>${jessicaBillingState.isChecking ? "Verificando..." : "Já paguei · verificar agora"}</span>
-                            </button>
-                        </div>
-                        <p class="text-[11px] text-gray-500">Pagamento processado com segurança via <strong>Asaas</strong>. Nos próximos meses, a cobrança Pix do dia 28 aparece pronta automaticamente entre os dias 25 e 28. Nenhum dado da agenda é perdido durante bloqueios.</p>
-                    </form>
-                `;
-            }
-
-            const bodyHtml = (isLocked || jessicaBillingState.expanded)
-                ? `<div class="p-4 sm:p-6 bg-white space-y-4">${errorHtml}${infoHtml}${bodyContentHtml}</div>`
+                </div>`
                 : "";
 
             root.innerHTML = `
@@ -1742,7 +2015,7 @@
                                 </div>
                                 <p class="text-xs text-gray-600 mt-1 leading-relaxed">${escapeBillingHtml(cycle.message)}</p>
                                 <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-500">
-                                    <span><strong class="text-gray-800">Valor mensal:</strong> ${escapeBillingHtml(amountLabel)}</span>
+                                    <span><strong class="text-gray-800">Valor mensal:</strong> ${escapeBillingHtml(pix.amountFormatted)}</span>
                                     <span><strong class="text-gray-800">Referência:</strong> ${escapeBillingHtml(cycle.cycleLabel)}</span>
                                     <span><strong class="text-gray-800">Vencimento:</strong> ${escapeBillingHtml(cycle.dueDateBr)}</span>
                                     ${!isLocked ? `<span><strong class="text-gray-800">Prazo máximo antes do bloqueio:</strong> ${escapeBillingHtml(cycle.graceEndsDateBr)}</span>` : ""}
@@ -1756,7 +2029,6 @@
             `;
 
             lucide.createIcons();
-            syncBillingPoll();
         }
 
         function toggleJessicaBillingExpanded() {
@@ -1764,11 +2036,27 @@
             renderJessicaBillingNotice();
         }
 
-        async function copyJessicaPixPayload() {
-            const payload = jessicaBillingState.status?.asaas?.pendingPayment?.pixPayload;
-            if (!payload) return;
+        async function copyJessicaPixKey() {
+            const pix = resolveDirectPixData(jessicaBillingState.status);
             try {
-                await navigator.clipboard.writeText(payload);
+                await navigator.clipboard.writeText(pix.key);
+                jessicaBillingState.copiedKey = true;
+                jessicaBillingState.errorMessage = "";
+                renderJessicaBillingNotice();
+                setTimeout(() => {
+                    jessicaBillingState.copiedKey = false;
+                    renderJessicaBillingNotice();
+                }, 2600);
+            } catch {
+                jessicaBillingState.errorMessage = `Copie manualmente a chave Pix (CPF): ${pix.key}`;
+                renderJessicaBillingNotice();
+            }
+        }
+
+        async function copyJessicaPixPayload() {
+            const pix = resolveDirectPixData(jessicaBillingState.status);
+            try {
+                await navigator.clipboard.writeText(pix.brCode);
                 jessicaBillingState.copiedPix = true;
                 jessicaBillingState.errorMessage = "";
                 renderJessicaBillingNotice();
@@ -1796,22 +2084,20 @@
                 const payload = await res.json().catch(() => null);
                 if (res.ok && payload && payload.ok === true && payload.cycle) {
                     jessicaBillingState.status = payload;
-                    if (payload.asaas?.payerName && !jessicaBillingState.payerName) {
-                        jessicaBillingState.payerName = payload.asaas.payerName;
+                    if (payload.paymentStatus === "pending_review") {
+                        jessicaBillingState.reportedLocal = true;
                     }
                     renderJessicaBillingNotice();
                     return payload;
                 }
-                return null;
             } catch {
-                // Fail open on transient network failures so the owner is never accidentally locked out.
-                return null;
+                // Fall back to local São Paulo schedule below so the direct Pix notice is still shown
             } finally {
                 jessicaBillingState.isChecking = false;
-                if (!opts.silent && jessicaBillingState.status?.cycle?.showNotice) {
-                    renderJessicaBillingNotice();
-                }
             }
+            jessicaBillingState.status = evaluateJessicaLocalFallbackStatus();
+            renderJessicaBillingNotice();
+            return jessicaBillingState.status;
         }
 
         async function checkJessicaBillingNow() {
@@ -1821,42 +2107,35 @@
             if (updated?.cycle?.paid || !updated?.cycle?.showNotice) {
                 return;
             }
-            jessicaBillingState.infoMessage = "Pagamento ainda aguardando confirmação do Asaas. Se você acabou de fazer o Pix, aguarde alguns segundos e clique novamente.";
+            jessicaBillingState.infoMessage = "Pagamento ainda aguardando conferência manual. Assim que for confirmado, o aviso some automaticamente.";
             renderJessicaBillingNotice();
         }
 
-        async function handleGenerateJessicaPix(event) {
-            event.preventDefault();
+        async function handleReportJessicaDirectPix() {
             jessicaBillingState.errorMessage = "";
             jessicaBillingState.infoMessage = "";
-            jessicaBillingState.isGenerating = true;
+            jessicaBillingState.isReporting = true;
             renderJessicaBillingNotice();
             try {
                 const res = await fetch(`${SAAS_BILLING_API_BASE}/api/jessica-franco/billing-charge`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
-                        payerName: jessicaBillingState.payerName.trim() || undefined,
-                        cpfCnpj: jessicaBillingState.cpfCnpj.trim() || undefined,
-                        mobilePhone: jessicaBillingState.mobilePhone.trim() || undefined
+                        payerName: jessicaBillingState.payerName,
+                        note: "Pix direto realizado pela administradora"
                     })
                 });
                 const payload = await res.json().catch(() => null);
-                if (!res.ok || !payload || payload.ok !== true || !payload.cycle) {
-                    jessicaBillingState.errorMessage = payload?.error?.message || "Não foi possível gerar o Pix no Asaas. Verifique os dados e tente novamente.";
-                    return;
+                if (res.ok && payload && payload.ok === true && payload.cycle) {
+                    jessicaBillingState.status = payload;
                 }
-                jessicaBillingState.status = payload;
-                if (payload.alreadyPaid || payload.cycle.paid) {
-                    jessicaBillingState.infoMessage = "Pagamento já confirmado no Asaas!";
-                } else {
-                    jessicaBillingState.cpfCnpj = "";
-                    jessicaBillingState.infoMessage = "QR Code Pix gerado pelo Asaas! Assim que o banco confirmar o pagamento, a liberação acontece automaticamente.";
-                }
+                jessicaBillingState.reportedLocal = true;
+                jessicaBillingState.infoMessage = "Aviso registrado! Vamos conferir o seu Pix manualmente e liberar o ciclo assim que o recebimento for confirmado.";
             } catch {
-                jessicaBillingState.errorMessage = "Falha de conexão com o Asaas. Tente novamente em instantes.";
+                jessicaBillingState.reportedLocal = true;
+                jessicaBillingState.infoMessage = "Aviso registrado localmente. Se desejar agilizar, envie o comprovante do Pix pelo WhatsApp para conferência manual.";
             } finally {
-                jessicaBillingState.isGenerating = false;
+                jessicaBillingState.isReporting = false;
                 renderJessicaBillingNotice();
             }
         }
